@@ -2,11 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** ระบบ GitHub Actions ที่ทุกเช้าวันทำการอ่านข่าวหุ้น/ETF/DR จากหน้า SET News ผ่านเบราว์เซอร์จริง สรุปด้วย Claude แล้วส่ง LINE พร้อมรายงานเต็มใน repo
+**Goal:** ระบบ GitHub Actions ที่ทุกเช้าวันทำการอ่านข่าวหุ้น/ETF/DR จากหน้า SET News ผ่านเบราว์เซอร์จริง สรุปด้วย Gemini แล้วส่ง LINE พร้อมรายงานเต็มใน repo
 
 **Architecture:** pipeline เป็นโมดูล ESM เล็กๆ ที่รับ-ส่ง JSON (listing → detail → group → summarize → compose → LINE/publish) มี `main.js` ประกอบ ส่วนที่แตะเว็บจริงมีแค่ `listing.js` และ `detail.js` (Playwright เปิดหน้าและอ่าน response ที่หน้าเว็บโหลดเอง) ที่เหลือเป็นฟังก์ชันบริสุทธิ์ทดสอบด้วย unit test
 
-**Tech Stack:** Node.js 22, JavaScript ESM, Playwright 1.49.1, `@anthropic-ai/sdk`, `node:test`, GitHub Actions
+**Tech Stack:** Node.js 22, JavaScript ESM, Playwright 1.49.1, Gemini REST API (ไม่ใช้ SDK), `node:test`, GitHub Actions
 
 **Spec:** `docs/superpowers/specs/2026-11-04-set-news-digest-design.md` (ผู้ใช้อนุมัติแล้ว)
 
@@ -17,12 +17,12 @@
 - รอบละไม่เกิน 1 ครั้ง/วัน; เว้น ≥ 2500 ms ต่อหน้า; เปิดเฉพาะ `https://www.set.or.th/` (ไม่ตามลิงก์โซเชียล) (spec §3.3–3.4)
 - รหัสประเภทหลักทรัพย์ที่หน้าเว็บใช้: หุ้น `S`, ETF `L`, DR `X`
 - ค่าเริ่มต้น: `GROUP_MIN`=5, `GROUP_SAMPLE`=3, `MAX_DETAIL_PAGES`=150, `MAX_SUMMARY_ITEMS`=200, `MAX_INPUT_CHARS`=6000, retry 3 ครั้ง, ย้อนหลังไม่เกิน 5 วัน
-- ปิดตลาด 16:30 น. (Asia/Bangkok, UTC+7); cron `30 0 * * 1-5` (UTC)
+- ปิดตลาด 16:30 น. (Asia/Bangkok, UTC+7); cron `23 0 * * 1-5` (UTC) = 07:23 น. เวลาไทย
 - สรุปเป็นภาษาไทย ข้อเท็จจริงจากต้นฉบับเท่านั้น ไม่มีความเห็น/ทิศทาง; ตัวเลขต้องตรงต้นฉบับ
-- LINE: ≤ 5,000 ตัวอักษร/ข้อความ, ≤ 5 ข้อความ/ครั้ง
-- สีรายงาน HTML: น้ำเงิน `#306FC7`, เหลือง `#F6C24A`, เขียว `#43938F`, แดง `#DA3832`
-- Secrets: `ANTHROPIC_API_KEY`, `LINE_CHANNEL_ACCESS_TOKEN`, `LINE_USER_ID` ห้ามอยู่ในโค้ด/ล็อก
-- sandbox ของ Claude เข้า `www.set.or.th` ไม่ได้ — ทดสอบกับเว็บจริงผ่าน GitHub Actions เท่านั้น
+- LINE: Flex Carousel ≤5 การ์ด, ≤4,200 ตัวอักษร/การ์ด, `altText` ≤400
+- สี (Modern Financial Theme): navy `#1B365D`, teal `#006D77`, green `#2E7D32`, red `#C62828` ตามกลุ่มข่าว
+- Secrets: `GEMINI_API_KEY`, `LINE_CHANNEL_ACCESS_TOKEN`, `LINE_USER_ID` ห้ามอยู่ในโค้ด/ล็อก
+- sandbox ของ agent เข้า `www.set.or.th` ไม่ได้ — ทดสอบกับเว็บจริงผ่าน GitHub Actions เท่านั้น
 
 ## Review Focus
 
@@ -41,11 +41,11 @@
 - Create: `package.json`, `.gitignore`, `src/config.js`, `tests/config.test.js`
 
 **Interfaces:**
-- Produces: `loadConfig(env = process.env): Config` โดย `Config = { securityTypes: ['S','L','X'], groupMin, groupSample, maxDetailPages, maxSummaryItems, maxInputChars, retries, delayMs, lookbackDays, sendWhenEmpty, models: { default, template }, site: { newsUrl, baseUrl } }` และ secrets อ่านจาก env เป็น `anthropicKey`, `lineToken`, `lineUserId` (undefined ได้ในโหมด dry-run)
+- Produces: `loadConfig(env = process.env): Config` โดย `Config = { securityTypes: ['S','L','X'], groupMin, groupSample, maxDetailPages, maxSummaryItems, maxInputChars, retries, delayMs, lookbackDays, sendWhenEmpty, models: { default, template }, site: { newsUrl, baseUrl } }` และ secrets อ่านจาก env เป็น `geminiKey`, `lineToken`, `lineUserId` (undefined ได้ในโหมด dry-run)
 
 - [ ] **Step 1: เขียนเทสต์ล้ม** `tests/config.test.js`: `loadConfig({})` คืนค่าเริ่มต้นตาม Global Constraints (`groupMin===5`, `groupSample===3`, `maxDetailPages===150`, `delayMs>=2500`, `sendWhenEmpty===true`); `loadConfig({GROUP_MIN:'8'}).groupMin===8`; ค่าที่ไม่ใช่ตัวเลขใน env ตัวเลข → throw
 - [ ] **Step 2: รัน** `node --test tests/config.test.js` → FAIL (module ไม่มี)
-- [ ] **Step 3: สร้าง** `package.json` (`"type":"module"`, scripts `test`=`node --test tests/`, deps `playwright@1.49.1`, `@anthropic-ai/sdk`), `.gitignore` (`node_modules`, `capture/`), และ `src/config.js` ตาม interface
+- [ ] **Step 3: สร้าง** `package.json` (`"type":"module"`, scripts `test`=`node --test tests/`, deps `playwright@1.49.1` (ไม่มี SDK ของ AI)), `.gitignore` (`node_modules`, `capture/`), และ `src/config.js` ตาม interface
 - [ ] **Step 4: รัน** `npm install && npm test` → PASS
 - [ ] **Step 5: Commit** `git commit -m "chore: scaffold project and config"`
 
@@ -169,7 +169,7 @@
 - [ ] **Step 2: รัน** → FAIL
 - [ ] **Step 3: Implement** ตาม signature; โมเดลจาก `config.models` (`default` ข่าวทั่วไป, `template` กลุ่มแบบฟอร์ม/NAV); retry 3 ครั้งเมื่อ 429/5xx
 - [ ] **Step 4: รัน** → PASS
-- [ ] **Step 5: Commit** `feat: Claude summarizer with injection guard`
+- [ ] **Step 5: Commit** `feat: Gemini summarizer with injection guard`
 
 ### Task 10: compose.js
 
@@ -180,7 +180,7 @@
 - Consumes: `NewsItem`, `Group`, `Summary`, `DetailResult`, `Window`
 - Produces: `ReportInput = { window, runAt: Date, items: NewsItem[], groups: Group[], singles: NewsItem[], summaries: Record<string, Summary>, details: Record<string, DetailResult>, overflowIds: string[], cost?: {inputTokens:number, outputTokens:number} }`; `composeReport(input): { markdown: string, html: string }`; `composeLine(input, reportUrl: string): string[]` (แต่ละสตริงยังไม่แบ่งตามขีดจำกัด — การแบ่งอยู่ใน Task 11); `composeEmpty(input, reportUrl): string[]`
 
-- [ ] **Step 1: เทสต์ล้ม**: รายงานมีส่วนหัวสถานะ (ทั้งหมด/อ่านได้/อ่านไม่ได้/ไฟล์แนบ/ตัวเลขยังไม่ยืนยัน), มีทุกหมวดที่มีข่าว, ทุกข่าวมีเวลา ชื่อย่อ และลิงก์ต้นทาง; กลุ่มแบบฟอร์มแสดงรายชื่อ **ทุกตัว** พร้อมลิงก์ (เช่น 7 จาก 7); `unverified` ไม่ว่าง → HTML มีสี `#DA3832` และมีข้อความเตือน; ข่าว `attachment_only` → สี `#F6C24A` พร้อมลิงก์ไฟล์เป็นข้อความ; `tag:''` ลงหมวด "อื่นๆ"; `overflowIds` แสดงเป็นหัวข้อ+ลิงก์พร้อมประโยคอธิบาย; `composeEmpty` คืนข้อความสั้น "ไม่มีข่าวใหม่" พร้อมช่วงเวลา; HTML ใช้ครบสีองค์กร `#306FC7` (หัวข้อ), `#43938F` (สถานะปกติ)
+- [ ] **Step 1: เทสต์ล้ม**: รายงานมีส่วนหัวสถานะ (ทั้งหมด/อ่านได้/อ่านไม่ได้/ไฟล์แนบ/ตัวเลขยังไม่ยืนยัน), มีทุกหมวดที่มีข่าว, ทุกข่าวมีเวลา ชื่อย่อ และลิงก์ต้นทาง; กลุ่มแบบฟอร์มแสดงรายชื่อ **ทุกตัว** พร้อมลิงก์ (เช่น 7 จาก 7); `unverified` ไม่ว่าง → HTML มีสี `#C62828` และมีข้อความเตือน; ข่าว `attachment_only` → สี `#8A5A00` พร้อมลิงก์ไฟล์เป็นข้อความ; `tag:''` ลงหมวด "อื่นๆ"; `overflowIds` แสดงเป็นหัวข้อ+ลิงก์พร้อมประโยคอธิบาย; `composeEmpty` คืนข้อความสั้น "ไม่มีข่าวใหม่" พร้อมช่วงเวลา; HTML ใช้สี `#1B365D` (หัวข้อ) และ `#2E7D32` (สถานะปกติ)
 - [ ] **Step 2: รัน** → FAIL
 - [ ] **Step 3: Implement** (escape HTML ของเนื้อสรุปและหัวข้อทุกจุด; ตาราง NAV ETF: ชื่อย่อ, NAV/หน่วย, วันที่ข้อมูล จากข้อความสรุป)
 - [ ] **Step 4: รัน** → PASS
@@ -215,7 +215,7 @@
 
 - [ ] **Step 1: เทสต์ล้ม** ด้วย `deps` ปลอม: (ก) ไม่มีข่าวใหม่ → ส่งข้อความ "ไม่มีข่าวใหม่" 1 ครั้งเมื่อ `sendWhenEmpty:true`, ไม่ส่งเมื่อ false; (ข) `--dry-run` → `pushLine` ไม่ถูกเรียกและ state ไม่ถูกอัปเดต; (ค) `readDetails` ล้มบางข่าว → ส่งต่อได้และรายงานระบุข่าวที่อ่านไม่ได้; (ง) `fetchListing` throw → `pushLine` ถูกเรียกด้วยข้อความแจ้งเตือนสาเหตุสั้นๆ และ `exitCode===1`; (จ) `pushLine` throw → `markSent` ไม่ถูกเรียก (รอบหน้าส่งซ้ำได้) และ `exitCode===1`; (ฉ) `assertNewsPathAllowed` throw → หยุดก่อนเปิดเบราว์เซอร์; (ช) ข่าว 200 ข่าวเมื่อ `maxDetailPages=150` → 50 ข่าวอยู่ใน `overflowIds`
 - [ ] **Step 2: รัน** → FAIL
-- [ ] **Step 3: Implement** `run` และ CLI wrapper (อ่าน env, สร้าง Anthropic client, ผูก `deps` จริง; secrets ไม่ถูก log)
+- [ ] **Step 3: Implement** `run` และ CLI wrapper (อ่าน env, สร้าง Gemini client, ผูก `deps` จริง; secrets ไม่ถูก log)
 - [ ] **Step 4: เขียน** `.github/workflows/daily-digest.yml` (`schedule: 30 0 * * 1-5`, `workflow_dispatch`, `permissions: contents: write`, ใส่ secrets เป็น env, ขั้นตอนเดียวกับ dry-run แต่ไม่ใส่ `--dry-run`); เปิดใช้ cron ด้วย `if: ${{ vars.DIGEST_ENABLED == 'true' }}` เพื่อให้ผู้ใช้สั่งเริ่มเอง
 - [ ] **Step 5: เขียน** `docs/setup.md` (ไทย): สร้าง LINE OA + Messaging API และหา `LINE_USER_ID`, ตั้ง 3 Secrets, ตั้ง `DIGEST_ENABLED`, รัน dry-run, อ่านรายงานจาก branch `data`, ข้อควรรู้เรื่อง robots/ไฟล์แนบ (§3), ตรวจ ToS ของ SET, โควตา LINE, วิธี debug จากล็อก
 - [ ] **Step 6: รัน** `npm test` → PASS ทั้งชุด

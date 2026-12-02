@@ -1,19 +1,20 @@
 // Orchestrator: robots check → listing → details → summaries → report → LINE → state (spec §4, §9).
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import Anthropic from '@anthropic-ai/sdk';
 import { loadConfig } from './config.js';
-import { assertNewsPathAllowed } from './robots.js';
+import { assertNewsPathsAllowed } from './robots.js';
 import { fetchListing, ymd } from './listing.js';
 import { readDetails } from './detail.js';
 import { computeWindow, inWindow, newsKey, uniqueItems } from './news.js';
 import { filterNew, markSent, parseState, serializeState } from './state.js';
 import { groupItems } from './group.js';
 import { summarizeGroup, summarizeItem } from './summarize.js';
-import { composeEmpty, composeLine, composeReport } from './compose.js';
-import { pushLine, splitMessages } from './line.js';
+import { composeCards, composeEmpty, composeReport } from './compose.js';
+import { buildCarousel, pushFlex, pushLine } from './line.js';
 import { publishToDataBranch } from './publish.js';
+import { createGeminiClient } from './gemini.js';
 import { noAiClient } from './no-ai.js';
+import { backoffDelay, sleep } from './retry.js';
 
 const SUMMARY_CONCURRENCY = 4;
 const DAY_MS = 24 * 3600 * 1000;
@@ -35,6 +36,26 @@ async function mapLimit(items, limit, fn) {
 const unreadable = (key, reason) => ({ key, status: 'unreadable', text: reason, unverified: [], usage: { inputTokens: 0, outputTokens: 0 } });
 
 /**
+ * Save state to the `data` branch, retrying transient git/network failures.
+ * A failed state save is not fatal to the digest, but it must not be silently lost either.
+ */
+async function saveState(deps, config, state, message, log) {
+  const attempts = Math.max(1, config.retries ?? 3);
+  let last;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      await deps.publishToDataBranch({ files: { 'state/state.json': serializeState(state) }, message });
+      return true;
+    } catch (e) {
+      last = e;
+      log(`state save attempt ${attempt}/${attempts} failed: ${e.message}`);
+      if (attempt < attempts) await sleep(backoffDelay(attempt, config.retryDelayMs ?? 2000));
+    }
+  }
+  throw last;
+}
+
+/**
  * One digest run. `deps` carries every side effect so the flow is testable without a network.
  * Returns { sent, itemCount, exitCode }.
  */
@@ -53,7 +74,7 @@ export async function run({ config, deps, argv = [] }) {
     log(text);
     if (dry) return;
     try {
-      await deps.pushLine([text]);
+      await deps.pushText([text]);
     } catch (e) {
       log(`alert could not be delivered: ${e.message}`);
     }
@@ -64,7 +85,7 @@ export async function run({ config, deps, argv = [] }) {
   };
 
   try {
-    await deps.assertNewsPathAllowed();
+    await deps.assertNewsPathsAllowed();
   } catch (e) {
     return fail(`ระบบหยุดทำงาน: ${e.message}`);
   }
@@ -91,7 +112,7 @@ export async function run({ config, deps, argv = [] }) {
     let sent = false;
     if (config.sendWhenEmpty && !dry) {
       try {
-        await deps.pushLine(composeEmpty({ window }));
+        await deps.pushText(composeEmpty({ window }));
         sent = true;
       } catch (e) {
         log(`LINE failed: ${e.message}`);
@@ -100,7 +121,7 @@ export async function run({ config, deps, argv = [] }) {
     }
     if (!dry) {
       try {
-        await deps.publishToDataBranch({ files: { 'state/state.json': serializeState(markSent(state, [], now)) }, message: `state: ${date} (no news)` });
+        await saveState(deps, config, markSent(state, [], now), `state: ${date} (no news)`, log);
       } catch (e) {
         log(`state not saved: ${e.message}`);
         exitCode = 1;
@@ -174,6 +195,8 @@ export async function run({ config, deps, argv = [] }) {
     details: Object.fromEntries([...detailMap]), overflowIds: [...overflow], cost,
   };
   const report = composeReport(input);
+  const warnings = [];
+  if (!listing.complete) warnings.push(`อ่านรายการข่าวได้ไม่ครบ (${listing.items.length} จาก ${listing.totalCount} รายการ)`);
   let reportSaved = true;
   if (!dry || capture) {
     try {
@@ -187,22 +210,20 @@ export async function run({ config, deps, argv = [] }) {
       exitCode = 1;
     }
   }
+  if (!reportSaved) warnings.push('บันทึกรายงานเต็มไม่สำเร็จ ลิงก์อาจเปิดไม่ได้');
 
-  // ---- LINE
-  const blocks = composeLine(input, reportUrl);
-  const warnings = [];
-  if (!listing.complete) warnings.push(`⚠ อ่านรายการข่าวได้ไม่ครบ (${listing.items.length} จาก ${listing.totalCount} รายการ)`);
-  if (!reportSaved) warnings.push('⚠ บันทึกรายงานเต็มไม่สำเร็จ ลิงก์อาจเปิดไม่ได้');
-  if (warnings.length) blocks[0] = `${warnings.join('\n')}\n${blocks[0]}`;
-  const messages = splitMessages(blocks, { maxChars: 5000, maxMessages: 5 }, `… ตัดท้าย ดูรายงานเต็ม: ${reportUrl}`);
+  // ---- LINE (Flex carousel: at most 5 cards, report button on the last card)
+  const message = buildCarousel(composeCards(input, reportUrl, { warnings }), {
+    altText: `สรุปข่าว SET ${rows.length} ข่าว — แตะเพื่อดูรายละเอียด`,
+  });
 
   if (dry) {
     log(report.markdown);
-    log(`--- LINE digest (not sent) ---\n${messages.join('\n=====\n')}`);
+    log(`--- LINE flex (not sent) ---\n${JSON.stringify(message, null, 2)}`);
     return { sent: false, itemCount: rows.length, exitCode };
   }
   try {
-    await deps.pushLine(messages);
+    await deps.pushFlex(message);
   } catch (e) {
     log(`LINE failed: ${e.message}`);
     return { sent: false, itemCount: rows.length, exitCode: 1 };
@@ -214,7 +235,7 @@ export async function run({ config, deps, argv = [] }) {
     const next = markSent(state, rows.map(newsKey), now);
     // An incomplete listing may have missed rows: keep the old window start so the next run re-reads them.
     if (!listing.complete) next.lastSuccessAt = state.lastSuccessAt;
-    await deps.publishToDataBranch({ files: { 'state/state.json': serializeState(next) }, message: `state: ${date}` });
+    await saveState(deps, config, next, `state: ${date}`, log);
   } catch (e) {
     log(`state not saved: ${e.message}`);
     exitCode = 1;
@@ -238,20 +259,22 @@ async function main() {
   const config = loadConfig();
   config.reportBaseUrl = process.env.REPORT_BASE_URL || (process.env.GITHUB_REPOSITORY ? `https://github.com/${process.env.GITHUB_REPOSITORY}/blob/data` : '');
 
-  const useAi = !argv.includes('--no-ai') && Boolean(config.anthropicKey);
-  if (!useAi && !dry) throw new Error('ANTHROPIC_API_KEY is required (use --dry-run --no-ai to test without it)');
+  const useAi = !argv.includes('--no-ai') && Boolean(config.geminiKey);
+  if (!useAi && !dry) throw new Error('GEMINI_API_KEY is required (use --dry-run --no-ai to test without it)');
   if (!dry && (!config.lineToken || !config.lineUserId)) throw new Error('LINE_CHANNEL_ACCESS_TOKEN and LINE_USER_ID are required');
   if (!useAi) console.log('AI summaries are OFF: report uses excerpts of the original text');
+  if (useAi) console.log(`AI summaries: ${config.models.default} / ${config.models.template}`);
 
-  // maxRetries 0: summarize.js does its own retry, so attempts must not multiply.
-  const client = useAi ? new Anthropic({ apiKey: config.anthropicKey, maxRetries: 0 }) : noAiClient;
+  // Retries live in summarize.js, so the client stays a single attempt.
+  const client = useAi ? createGeminiClient({ apiKey: config.geminiKey, baseUrl: config.geminiApiBase }) : noAiClient;
   const deps = {
-    assertNewsPathAllowed,
+    assertNewsPathsAllowed,
     fetchListing,
     readDetails,
     summarizeItem: (item, detail) => summarizeItem(client, item, detail, config),
     summarizeGroup: (group, details) => summarizeGroup(client, group, details, config),
-    pushLine: (messages) => pushLine({ token: config.lineToken, userId: config.lineUserId, messages }),
+    pushText: (messages) => pushLine({ token: config.lineToken, userId: config.lineUserId, messages }),
+    pushFlex: (message) => pushFlex({ token: config.lineToken, userId: config.lineUserId, message }),
     publishToDataBranch: (args) => publishToDataBranch({ repoDir: process.cwd(), ...args }),
     now: () => new Date(),
     loadStateText,

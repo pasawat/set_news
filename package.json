@@ -1,6 +1,6 @@
 {
   "name": "set-news-digest",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Daily summary of SET news (stocks, ETF, DR) delivered to LINE",
@@ -8,10 +8,10 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test \"tests/**/*.test.js\""
+    "test": "node --test \"tests/**/*.test.js\"",
+    "digest": "node src/main.js"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.4.0",
     "node-html-parser": "9.0.6",
     "playwright": "1.49.1"
   }

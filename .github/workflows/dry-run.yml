@@ -2,7 +2,7 @@ name: dry-run
 
 # Manual rehearsal of the whole pipeline. Reads SET news like an ordinary visitor,
 # publishes the report (not the state) to the `data` branch, and never sends LINE messages.
-# Without an ANTHROPIC_API_KEY secret it runs with AI summaries off (original-text excerpts).
+# Without a GEMINI_API_KEY secret it runs with AI summaries off (original-text excerpts).
 on:
   workflow_dispatch:
 
@@ -23,4 +23,4 @@ jobs:
       - name: Dry run
         run: node src/main.js --dry-run --capture
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}

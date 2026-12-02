@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isPathAllowed, assertNewsPathAllowed } from '../src/robots.js';
+import { isPathAllowed, assertNewsPathsAllowed, assertNewsPathAllowed, assertPathsAllowed, NEWS_PATH, DETAIL_PATH } from '../src/robots.js';
 import { isSetNewsUrl } from '../src/guards.js';
 
 // robots.txt of www.set.or.th as observed on 2026-11-04
@@ -58,18 +58,36 @@ test('empty Disallow allows everything; no rules means allowed; longest match wi
 
 const fakeFetch = (status, body = '') => async () => ({ ok: status >= 200 && status < 300, status, text: async () => body });
 
-test('assertNewsPathAllowed resolves when allowed or robots is 404', async () => {
+test('assertNewsPathsAllowed resolves when both pages are allowed, or robots is 404', async () => {
+  await assertNewsPathsAllowed(fakeFetch(200, SET_ROBOTS));
+  await assertNewsPathsAllowed(fakeFetch(404));
+  await assertNewsPathsAllowed(fakeFetch(410));
+});
+
+test('the old single-path name still works', async () => {
   await assertNewsPathAllowed(fakeFetch(200, SET_ROBOTS));
-  await assertNewsPathAllowed(fakeFetch(404));
 });
 
-test('assertNewsPathAllowed throws when the news path is disallowed', async () => {
-  const body = 'User-agent: *\nDisallow: /th/market/\n';
-  await assert.rejects(() => assertNewsPathAllowed(fakeFetch(200, body)), /robots/i);
+test('the news LIST page being disallowed stops the run', async () => {
+  await assert.rejects(() => assertNewsPathsAllowed(fakeFetch(200, 'User-agent: *\nDisallow: /th/market/\n')), /robots/i);
 });
 
-test('assertNewsPathAllowed throws when robots.txt cannot be verified (5xx)', async () => {
-  await assert.rejects(() => assertNewsPathAllowed(fakeFetch(503)), /robots/i);
+test('the DETAIL page being disallowed also stops the run, and is named in the error', async () => {
+  const body = `User-agent: *\nDisallow: ${DETAIL_PATH}\n`;
+  await assert.rejects(() => assertNewsPathsAllowed(fakeFetch(200, body)), (e) => /robots/i.test(e.message) && e.message.includes(DETAIL_PATH));
+  assert.equal(isPathAllowed(body, NEWS_PATH), true, 'only the detail path is blocked here');
+  assert.throws(() => assertPathsAllowed(body), /newsdetails/);
+});
+
+test('assertNewsPathsAllowed throws when robots.txt cannot be verified (5xx)', async () => {
+  await assert.rejects(() => assertNewsPathsAllowed(fakeFetch(503)), /robots/i);
+});
+
+test('robots.txt is fetched once for both checks', async () => {
+  let calls = 0;
+  const fetchOnce = async () => { calls++; return { ok: true, status: 200, text: async () => SET_ROBOTS }; };
+  await assertNewsPathsAllowed(fetchOnce);
+  assert.equal(calls, 1);
 });
 
 test('isSetNewsUrl accepts only SET news detail pages over https', () => {

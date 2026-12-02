@@ -1,11 +1,13 @@
 name: daily-digest
 
-# Weekdays 07:30 Bangkok (00:30 UTC). The schedule only runs when the repository variable
-# DIGEST_ENABLED is 'true' (Settings > Secrets and variables > Actions > Variables),
-# and GitHub only runs schedules from the default branch.
+# Weekdays 07:23 Bangkok (00:23 UTC). Twenty-three minutes past the hour avoids the
+# top-of-the-hour queue on GitHub's shared runners; 07:23 is still before the 09:45 open.
+# The schedule only runs when the repository variable DIGEST_ENABLED is 'true'
+# (Settings > Secrets and variables > Actions > Variables), and GitHub only runs
+# schedules from the default branch.
 on:
   schedule:
-    - cron: '30 0 * * 1-5'
+    - cron: '23 0 * * 1-5'
   workflow_dispatch:
 
 permissions:
@@ -30,6 +32,8 @@ jobs:
       - name: Send digest
         run: node src/main.js
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
           LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
+          # Quiet on days with no new news: no message at all.
+          SEND_WHEN_EMPTY: 'false'

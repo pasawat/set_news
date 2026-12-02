@@ -1,12 +1,28 @@
-// Builds the full report (Markdown + HTML) and the LINE digest (spec §8).
-import { categorize, DR_CATEGORY } from './group.js';
+// Builds the full report (Markdown + HTML) and the LINE Flex carousel digest (spec §8).
+import { CATEGORY_ORDER, DR_CATEGORY, RISK_CATEGORY, SEC59_CATEGORY, categorize } from './group.js';
+import { FLEX, PALETTE } from './line.js';
 import { newsKey } from './news.js';
 
 const BKK_MS = 7 * 3600 * 1000;
-const ORDER = ['งบการเงิน', 'ปันผล', 'ประชุมผู้ถือหุ้น', 'เพิ่มทุน/M&A', 'ฝ่ายบริหาร', 'NAV ETF', DR_CATEGORY, 'อื่นๆ'];
-const COLOR = { blue: '#306FC7', yellow: '#F6C24A', green: '#43938F', red: '#DA3832' };
 const LINE_MAX_PER_CATEGORY = 15;
 const NOTE_ATTACHMENT = 'เนื้อหาอยู่ในไฟล์แนบ — ไม่ได้อ่าน';
+// Report-only tones (the LINE palette above stays the single source for card colours).
+const AMBER = '#8A5A00';
+
+/** Card colour per news class: navy = SET/general stocks, teal = DR/ETF, green = positive, red = risk. */
+const CATEGORY_COLOR = {
+  'งบการเงิน': PALETTE.navy,
+  'ปันผล': PALETTE.green,
+  'ประชุมผู้ถือหุ้น': PALETTE.navy,
+  'เพิ่มทุน/M&A': PALETTE.green,
+  'ฝ่ายบริหาร': PALETTE.navy,
+  'NAV ETF': PALETTE.teal,
+  [DR_CATEGORY]: PALETTE.teal,
+  [SEC59_CATEGORY]: PALETTE.red,
+  [RISK_CATEGORY]: PALETTE.red,
+  'อื่นๆ': PALETTE.navy,
+};
+export const colorFor = (category) => CATEGORY_COLOR[category] || PALETTE.navy;
 
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const pad = (n) => String(n).padStart(2, '0');
@@ -35,7 +51,7 @@ function parseNav(text) {
 /** Normalise the input into sections and counts shared by every output format. */
 function buildView(input) {
   const overflow = new Set(input.overflowIds || []);
-  const sections = new Map(ORDER.map((c) => [c, { rows: [], groups: [], nav: [] }]));
+  const sections = new Map(CATEGORY_ORDER.map((c) => [c, { rows: [], groups: [], nav: [] }]));
   const counts = { total: input.items.length, ok: 0, attachment: 0, unreadable: 0, overflow: 0, unverified: 0 };
 
   for (const item of input.singles) {
@@ -44,7 +60,7 @@ function buildView(input) {
     const detail = input.details[key];
     const state = overflow.has(key) ? 'overflow' : summary ? summary.status : 'unreadable';
     const category = categorize(item);
-    const section = sections.get(category);
+    const section = sections.get(category) || sections.get('อื่นๆ');
     if (state === 'ok') counts.ok++;
     else if (state === 'attachment_only') counts.attachment++;
     else if (state === 'overflow') counts.overflow++;
@@ -63,10 +79,10 @@ function buildView(input) {
     else if (state === 'attachment_only') counts.attachment += n;
     else counts.unreadable += n;
     if (summary && summary.unverified && summary.unverified.length) counts.unverified++;
-    sections.get(group.category).groups.push({ group, summary, state });
+    (sections.get(group.category) || sections.get('อื่นๆ')).groups.push({ group, summary, state });
   }
 
-  const used = ORDER.filter((c) => {
+  const used = CATEGORY_ORDER.filter((c) => {
     const s = sections.get(c);
     return s.rows.length || s.groups.length || s.nav.length;
   }).map((c) => ({ category: c, ...sections.get(c) }));
@@ -125,21 +141,21 @@ const lines = (text) => esc(text).split('\n').join('<br>');
 
 function htmlRow({ item, summary, detail, state }) {
   const badge =
-    state === 'attachment_only' ? ` <span class="badge" style="background:${COLOR.yellow};color:#222">ไฟล์แนบ</span>`
-      : state === 'unreadable' ? ` <span class="badge" style="background:${COLOR.red};color:#fff">อ่านไม่ได้</span>`
-        : state === 'overflow' ? ` <span class="badge" style="background:${COLOR.yellow};color:#222">เกินเพดาน</span>`
+    state === 'attachment_only' ? ` <span class="badge" style="background:${AMBER};color:#fff">ไฟล์แนบ</span>`
+      : state === 'unreadable' ? ` <span class="badge" style="background:${PALETTE.red};color:#fff">อ่านไม่ได้</span>`
+        : state === 'overflow' ? ` <span class="badge" style="background:${AMBER};color:#fff">เกินเพดาน</span>`
           : '';
   const body = state === 'overflow' ? 'ไม่ได้อ่านเนื้อหา: เกินเพดานจำนวนหน้าที่อ่านต่อรอบ' : summary ? summary.text : 'ไม่มีผลสรุป';
   const warn = summary && summary.unverified.length
-    ? `<div style="color:${COLOR.red};font-weight:600">⚠ ตัวเลขยังไม่ยืนยัน (ไม่พบในต้นฉบับ): ${esc(summary.unverified.join(', '))}</div>` : '';
+    ? `<div style="color:${PALETTE.red};font-weight:600">⚠ ตัวเลขยังไม่ยืนยัน (ไม่พบในต้นฉบับ): ${esc(summary.unverified.join(', '))}</div>` : '';
   const files = ((detail && detail.attachments) || [])
-    .map((a) => `<div class="file" style="border-left:4px solid ${COLOR.yellow}">ไฟล์แนบ: ${link(a.href, a.text)} <span class="url">${esc(a.href)}</span></div>`).join('');
+    .map((a) => `<div class="file" style="border-left:4px solid ${AMBER}">ไฟล์แนบ: ${link(a.href, a.text)} <span class="url">${esc(a.href)}</span></div>`).join('');
   return `<li><strong>${timeOf(item.datetime)} ${esc(item.symbol)}</strong> — ${link(item.url, item.headline)}${badge}<div>${lines(body)}</div>${warn}${files}</li>`;
 }
 
 function htmlGroup({ group, summary }) {
   const warn = summary && summary.unverified.length
-    ? `<div style="color:${COLOR.red};font-weight:600">⚠ ตัวเลขยังไม่ยืนยัน: ${esc(summary.unverified.join(', '))}</div>` : '';
+    ? `<div style="color:${PALETTE.red};font-weight:600">⚠ ตัวเลขยังไม่ยืนยัน: ${esc(summary.unverified.join(', '))}</div>` : '';
   const symbols = group.items.map((i) => link(i.url, i.symbol)).join(', ');
   return `<li><strong>${esc(group.template)}</strong> — ${group.items.length} ข่าว<div>${lines(summary ? summary.text : 'ไม่มีผลสรุป')}</div>${warn}<div class="symbols">รายชื่อทั้งหมด: ${symbols}</div></li>`;
 }
@@ -153,24 +169,29 @@ function toHtml(input, view) {
   const c = view.counts;
   const chip = (label, n, bg, fg) => `<span class="chip" style="background:${bg};color:${fg}">${label} ${n}</span>`;
   const status = [
-    chip('ข่าวทั้งหมด', c.total, COLOR.blue, '#fff'),
-    chip('สรุปได้', c.ok, COLOR.green, '#fff'),
-    chip('อยู่ในไฟล์แนบ', c.attachment, COLOR.yellow, '#222'),
-    chip('อ่านไม่ได้', c.unreadable, COLOR.red, '#fff'),
-    chip('เกินเพดาน', c.overflow, COLOR.yellow, '#222'),
-    chip('ตัวเลขยังไม่ยืนยัน', c.unverified, c.unverified ? COLOR.red : COLOR.green, '#fff'),
+    chip('ข่าวทั้งหมด', c.total, PALETTE.navy, '#fff'),
+    chip('สรุปได้', c.ok, PALETTE.green, '#fff'),
+    chip('อยู่ในไฟล์แนบ', c.attachment, AMBER, '#fff'),
+    chip('อ่านไม่ได้', c.unreadable, PALETTE.red, '#fff'),
+    chip('เกินเพดาน', c.overflow, AMBER, '#fff'),
+    chip('ตัวเลขยังไม่ยืนยัน', c.unverified, c.unverified ? PALETTE.red : PALETTE.green, '#fff'),
   ].join(' ');
-  const sections = view.sections.map((s) => `<section><h2 style="color:${COLOR.blue};border-bottom:2px solid ${COLOR.blue}">${esc(s.category)} (${rowCount(s)})</h2>${s.nav.length ? htmlNav(s.nav) : ''}<ul>${s.groups.map(htmlGroup).join('')}${s.rows.map(htmlRow).join('')}</ul></section>`).join('\n');
+  const sections = view.sections
+    .map((s) => {
+      const color = colorFor(s.category);
+      return `<section><h2 style="color:${color};border-bottom:2px solid ${color}">${esc(s.category)} (${rowCount(s)})</h2>${s.nav.length ? htmlNav(s.nav) : ''}<ul>${s.groups.map(htmlGroup).join('')}${s.rows.map(htmlRow).join('')}</ul></section>`;
+    })
+    .join('\n');
   const cost = costLine(input.cost);
   return `<!doctype html>
 <html lang="th"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>สรุปข่าว SET</title>
 <style>
-body{font-family:system-ui,"Noto Sans Thai",sans-serif;margin:0 auto;max-width:900px;padding:16px;color:#222;background:#fff;line-height:1.5}
-h1{color:${COLOR.blue}} ul{padding-left:20px} li{margin:10px 0} .chip{display:inline-block;padding:2px 10px;border-radius:12px;margin:2px;font-size:14px}
-.badge{padding:1px 8px;border-radius:10px;font-size:12px} .file{margin:4px 0;padding-left:8px} .url{color:#666;font-size:12px;word-break:break-all}
-.symbols{color:#444;font-size:13px;word-break:break-word} table{border-collapse:collapse;width:100%} th{background:${COLOR.blue};color:#fff}
-td,th{border:1px solid #ccc;padding:4px 8px;text-align:left} .cost{color:#666;font-size:12px}
+body{font-family:system-ui,"Noto Sans Thai",sans-serif;margin:0 auto;max-width:900px;padding:16px;color:${PALETTE.ink};background:#fff;line-height:1.5}
+h1{color:${PALETTE.navy}} ul{padding-left:20px} li{margin:10px 0} .chip{display:inline-block;padding:2px 10px;border-radius:12px;margin:2px;font-size:14px}
+.badge{padding:1px 8px;border-radius:10px;font-size:12px} .file{margin:4px 0;padding-left:8px} .url{color:${PALETTE.muted};font-size:12px;word-break:break-all}
+.symbols{color:${PALETTE.muted};font-size:13px;word-break:break-word} table{border-collapse:collapse;width:100%} th{background:${PALETTE.navy};color:#fff}
+td,th{border:1px solid ${PALETTE.border};padding:4px 8px;text-align:left} .cost{color:${PALETTE.muted};font-size:12px}
 </style></head><body>
 <h1>สรุปข่าว SET (หุ้น/ETF/DR)</h1>
 <p>ช่วงเวลา ${esc(windowLine(input.window))}</p>
@@ -186,7 +207,7 @@ export function composeReport(input) {
   return { markdown: toMarkdown(input, view), html: toHtml(input, view) };
 }
 
-// ---------------------------------------------------------------- LINE
+// ---------------------------------------------------------------- LINE cards
 function lineBullet({ item, summary, state }) {
   if (state === 'overflow') return `• ${item.symbol}: ${item.headline} (ไม่ได้อ่านเนื้อหา)`;
   if (state === 'attachment_only') return `• ${item.symbol}: ${item.headline} (${NOTE_ATTACHMENT})`;
@@ -202,28 +223,81 @@ function lineGroup({ group, summary, state }) {
   return `• ${group.template} — ${group.items.length} ข่าว: ${body} (เช่น ${names}${more})`;
 }
 
-export function composeLine(input, reportUrl) {
+/** Bullets for one category, cut so the card stays under the per-bubble limit. */
+function sectionBullets(section) {
+  const bullets = [];
+  if (section.nav.length) bullets.push(`• NAV ETF ${section.nav.length} กองทุน — ดูตารางในรายงานเต็ม`);
+  for (const g of section.groups) bullets.push(lineGroup(g));
+  for (const r of section.rows) bullets.push(lineBullet(r));
+  const shown = bullets.slice(0, LINE_MAX_PER_CATEGORY);
+  if (bullets.length > shown.length) shown.push(`… และอีก ${bullets.length - shown.length} รายการ (ดูรายงานเต็ม)`);
+  return shown;
+}
+
+// One card per colour family: the palette itself is the grouping (spec §8).
+const FAMILIES = [
+  { name: 'หุ้นสามัญ & ภาพรวม SET', color: PALETTE.navy, categories: ['งบการเงิน', 'ประชุมผู้ถือหุ้น', 'ฝ่ายบริหาร', 'อื่นๆ'] },
+  { name: 'DR & ETF ต่างประเทศ', color: PALETTE.teal, categories: ['NAV ETF', DR_CATEGORY] },
+  { name: 'สิทธิประโยชน์ & เงินปันผล', color: PALETTE.green, categories: ['ปันผล', 'เพิ่มทุน/M&A'] },
+  { name: 'ความเสี่ยง & สรุปแบบ 59', color: PALETTE.red, categories: [SEC59_CATEGORY, RISK_CATEGORY] },
+];
+const FAMILY_BULLETS = 12;
+
+/**
+ * LINE digest as a 5-card flex carousel in the modern financial palette:
+ * overview + one card per colour family (navy general, teal DR/ETF, green positive, red risk)
+ * and a closing card whose button opens the full report on the `data` branch.
+ */
+export function composeCards(input, reportUrl, { warnings = [] } = {}) {
   const view = buildView(input);
   const c = view.counts;
-  const head = [
-    'สรุปข่าว SET (หุ้น/ETF/DR)',
+  const overview = [
     `ช่วง ${windowLine(input.window)}`,
-    `ทั้งหมด ${c.total} ข่าว | สรุปได้ ${c.ok} | ไฟล์แนบ ${c.attachment} | อ่านไม่ได้ ${c.unreadable} | เกินเพดาน ${c.overflow}`,
+    `ทั้งหมด ${c.total} ข่าว · สรุปได้ ${c.ok}`,
+    `ไฟล์แนบ ${c.attachment} · อ่านไม่ได้ ${c.unreadable} · เกินเพดาน ${c.overflow}`,
+    ...(c.unverified ? [`⚠ ตัวเลขยังไม่ยืนยัน ${c.unverified} รายการ — ตรวจในรายงานเต็ม`] : []),
+    ...warnings.map((w) => `⚠ ${w}`),
   ];
-  if (c.unverified) head.push(`⚠ ตัวเลขยังไม่ยืนยัน ${c.unverified} รายการ — ตรวจในรายงานเต็ม`);
-  head.push(`รายงานเต็ม: ${reportUrl}`);
 
-  const blocks = [head.join('\n')];
-  for (const s of view.sections) {
+  const byCategory = new Map(view.sections.map((s) => [s.category, s]));
+  const familyCards = [];
+  for (const family of FAMILIES) {
+    const sections = family.categories.map((name) => byCategory.get(name)).filter(Boolean);
+    if (sections.length === 0) continue;
+    const total = sections.reduce((sum, s) => sum + rowCount(s), 0);
     const bullets = [];
-    if (s.nav.length) bullets.push(`• NAV ETF ${s.nav.length} กองทุน — ดูตารางในรายงานเต็ม`);
-    for (const g of s.groups) bullets.push(lineGroup(g));
-    for (const r of s.rows) bullets.push(lineBullet(r));
-    const shown = bullets.slice(0, LINE_MAX_PER_CATEGORY);
-    if (bullets.length > shown.length) shown.push(`… และอีก ${bullets.length - shown.length} รายการ (ดูรายงานเต็ม)`);
-    blocks.push([`[${s.category}] ${rowCount(s)} ข่าว`, ...shown].join('\n'));
+    for (const section of sections) {
+      if (sections.length > 1) bullets.push(`[${section.category} ${rowCount(section)}]`);
+      bullets.push(...sectionBullets(section));
+    }
+    const shown = bullets.slice(0, FAMILY_BULLETS);
+    if (bullets.length > shown.length) shown.push(`… และอีก ${bullets.length - shown.length} บรรทัด (ดูรายงานเต็ม)`);
+    familyCards.push({
+      title: `${family.name} (${total})`,
+      subtitle: sections.map((s) => `${s.category} ${rowCount(s)}`).join(' · '),
+      color: family.color,
+      lines: shown,
+    });
   }
-  return blocks;
+
+  // The overview counts ride on the navy card when it exists, otherwise on their own card.
+  const navyIndex = familyCards.findIndex((card) => card.color === PALETTE.navy);
+  if (navyIndex >= 0) familyCards[navyIndex].lines = [...overview, '', ...familyCards[navyIndex].lines];
+  else familyCards.unshift({ title: 'สรุปข่าว SET (หุ้น/ETF/DR)', color: PALETTE.navy, lines: overview });
+
+  const cards = familyCards.slice(0, FLEX.maxBubbles - 1);
+  if (familyCards.length > cards.length) {
+    const rest = familyCards.slice(cards.length);
+    cards.push({ title: `หมวดอื่นๆ (${rest.length})`, color: PALETTE.navy, lines: rest.map((c2) => `• ${c2.title}`) });
+  }
+  cards.push({
+    title: 'รายงานฉบับเต็ม',
+    subtitle: 'branch data',
+    color: PALETTE.navy,
+    lines: ['ทุกข่าวพร้อมลิงก์ต้นทาง ตาราง NAV และไฟล์แนบ', `รายงานฉบับเต็ม: ${reportUrl}`],
+    button: { label: 'เปิดรายงานฉบับเต็ม', uri: reportUrl },
+  });
+  return cards;
 }
 
 // No report file is written on an empty day, so the message carries no report link.

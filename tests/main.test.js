@@ -5,8 +5,9 @@ import { newsKey } from '../src/news.js';
 
 const NOW = new Date('2026-11-04T00:30:00Z'); // 07:30 Bangkok; window starts 2026-11-03T09:30Z
 const config = {
-  securityTypes: ['S', 'L', 'X'], groupMin: 5, groupSample: 3, maxDetailPages: 150, maxSummaryItems: 200, maxInputChars: 6000,
-  retries: 3, delayMs: 0, lookbackDays: 5, sendWhenEmpty: true, models: { default: 'm', template: 't' },
+  securityTypes: ['S', 'L', 'X'], groupMin: 5, groupSample: 3, sec59Min: 2, maxDetailPages: 150, maxSummaryItems: 200,
+  maxInputChars: 6000, retries: 3, retryDelayMs: 0, delayMs: 0, lookbackDays: 5, sendWhenEmpty: false,
+  models: { default: 'gemini-3.5-flash-lite', template: 'gemini-3.5-flash-lite' },
   site: { baseUrl: 'https://www.set.or.th', newsUrl: 'https://www.set.or.th/th/market/news-and-alert/news' },
   reportBaseUrl: 'https://example.test/blob/data',
 };
@@ -15,12 +16,14 @@ const row = (i, o = {}) => ({
   url: `https://www.set.or.th/th/market/news-and-alert/newsdetails?id=${1000 + i}&symbol=S${i}`, ...o,
 });
 const drRows = (n) => Array.from({ length: n }, (_, i) => row(500 + i, { id: '99', symbol: `DR${i}80`, product: 'X', headline: 'แจ้งข้อมูลการถือครองหลักทรัพย์อ้างอิงต่างประเทศ' }));
+const sec59Rows = (n) => Array.from({ length: n }, (_, i) => row(700 + i, { id: String(4000 + i), symbol: `SEC${i}`, headline: 'รายงานการเปลี่ยนแปลงการถือหลักทรัพย์ของผู้บริหาร (แบบ 59)' }));
+const flexText = (m) => JSON.stringify(m);
 
 function makeDeps(over = {}) {
-  const calls = { order: [], push: [], published: [], listingConfig: null, readTargets: null, itemSummaries: 0, groupSummaries: 0 };
+  const calls = { order: [], text: [], flex: [], published: [], listingConfig: null, readTargets: null, itemSummaries: 0, groupSummaries: 0 };
   const rows = over.rows ?? [row(1), row(2)];
   const deps = {
-    assertNewsPathAllowed: async () => { calls.order.push('robots'); },
+    assertNewsPathsAllowed: async () => { calls.order.push('robots'); },
     loadStateText: async () => over.stateText ?? '',
     now: () => NOW,
     fetchListing: async () => {
@@ -42,10 +45,15 @@ function makeDeps(over = {}) {
       calls.groupSummaries++;
       return { key: group.template, status: 'ok', text: `สรุปกลุ่ม\n(อ่านเนื้อหาจริง ${details.length} จาก ${group.items.length} ข่าว)`, unverified: [], usage: { inputTokens: 10, outputTokens: 5 } };
     },
-    pushLine: async (messages) => {
-      calls.order.push('push');
+    pushText: async (messages) => {
+      calls.order.push('pushText');
       if (over.pushError) throw new Error(over.pushError);
-      calls.push.push(messages);
+      calls.text.push(messages);
+    },
+    pushFlex: async (message) => {
+      calls.order.push('pushFlex');
+      if (over.pushError) throw new Error(over.pushError);
+      calls.flex.push(message);
     },
     publishToDataBranch: async (args) => { calls.order.push(`publish:${Object.keys(args.files).join(',')}`); calls.published.push(args); },
     ...over.deps,
@@ -65,7 +73,7 @@ test('happy path: robots → listing → report published → LINE → state pub
   assert.equal(o[0], 'robots');
   assert.equal(o[1], 'listing');
   const iReport = o.findIndex((x) => x.startsWith('publish:reports/'));
-  const iPush = o.indexOf('push');
+  const iPush = o.indexOf('pushFlex');
   const iState = o.findIndex((x) => x.includes('state/state.json'));
   assert.ok(iReport > 0 && iReport < iPush && iPush < iState, o.join(' > '));
   const files = published(calls);
@@ -73,30 +81,42 @@ test('happy path: robots → listing → report published → LINE → state pub
   const state = JSON.parse(files['state/state.json']);
   assert.deepEqual(state.sentIds.sort(), ['1001|S1', '1002|S2']);
   assert.equal(state.lastSuccessAt, NOW.toISOString());
-  assert.match(calls.push[0].join('\n'), /https:\/\/example\.test\/blob\/data\/reports\/2026-11-04\.md/);
+});
+
+test('the digest is one Flex carousel whose last card links to the full report', async () => {
+  const { calls } = await go();
+  assert.equal(calls.flex.length, 1);
+  const message = calls.flex[0];
+  assert.equal(message.type, 'flex');
+  const bubbles = message.contents.contents;
+  assert.ok(bubbles.length >= 1 && bubbles.length <= 5);
+  const last = bubbles[bubbles.length - 1];
+  assert.equal(last.footer.contents[0].action.uri, 'https://example.test/blob/data/reports/2026-11-04.md');
+  assert.match(flexText(message), /ทั้งหมด 2 ข่าว/);
 });
 
 test('rows already sent or outside the window are skipped', async () => {
-  const stale = row(3, { datetime: '2026-11-03T10:00:00+07:00' }); // before Friday... before 16:30 close
+  const stale = row(3, { datetime: '2026-11-03T10:00:00+07:00' }); // before the 16:30 close
   const { result, calls } = await go({ rows: [row(1), row(2), stale], stateText: JSON.stringify({ sentIds: ['1001|S1'], lastSuccessAt: null }) });
   assert.equal(result.itemCount, 1);
   assert.deepEqual(calls.readTargets.map((r) => r.symbol), ['S2']);
 });
 
-test('no new news: one short message when sendWhenEmpty, none when disabled; state still advances', async () => {
-  const on = await go({ rows: [] });
-  assert.equal(on.calls.push.length, 1);
-  assert.match(on.calls.push[0][0], /ไม่มีข่าวใหม่/);
-  assert.equal(on.result.exitCode, 0);
-  assert.ok(published(on.calls)['state/state.json']);
-  const off = await go({ rows: [] }, [], { sendWhenEmpty: false });
-  assert.equal(off.calls.push.length, 0);
+test('no new news: no message by default, one short message when sendWhenEmpty; state still advances', async () => {
+  const off = await go({ rows: [] });
+  assert.equal(off.calls.flex.length + off.calls.text.length, 0);
   assert.equal(off.result.exitCode, 0);
+  assert.ok(published(off.calls)['state/state.json']);
+
+  const on = await go({ rows: [] }, [], { sendWhenEmpty: true });
+  assert.equal(on.calls.text.length, 1);
+  assert.match(on.calls.text[0][0], /ไม่มีข่าวใหม่/);
+  assert.equal(on.calls.flex.length, 0, 'the empty-day notice is plain text, it has no report link');
 });
 
 test('--dry-run never sends LINE nor writes anything', async () => {
   const { result, calls } = await go({}, ['--dry-run']);
-  assert.equal(calls.push.length, 0);
+  assert.equal(calls.flex.length + calls.text.length, 0);
   assert.equal(calls.published.length, 0);
   assert.equal(result.sent, false);
   assert.equal(result.exitCode, 0);
@@ -104,7 +124,7 @@ test('--dry-run never sends LINE nor writes anything', async () => {
 
 test('--dry-run --capture publishes the report files only (no state, no LINE)', async () => {
   const { calls } = await go({}, ['--dry-run', '--capture']);
-  assert.equal(calls.push.length, 0);
+  assert.equal(calls.flex.length + calls.text.length, 0);
   const files = published(calls);
   assert.ok(files['reports/dry-run/2026-11-04.md'], 'dry-run must not overwrite the real daily report');
   assert.equal('reports/2026-11-04.md' in files, false);
@@ -114,7 +134,7 @@ test('--dry-run --capture publishes the report files only (no state, no LINE)', 
 test('a page that fails to read does not stop the run and is named in the report', async () => {
   const { result, calls } = await go({ failIds: ['S2'] });
   assert.equal(result.exitCode, 0);
-  assert.equal(calls.push.length, 1);
+  assert.equal(calls.flex.length, 1);
   assert.match(published(calls)['reports/2026-11-04.md'], /อ่านไม่ได้ 1/);
 });
 
@@ -122,7 +142,7 @@ test('listing failure: LINE alert with the reason, exit 1, state untouched', asy
   const { result, calls } = await go({ listingError: 'หน้าเว็บเปลี่ยนโครงสร้าง' });
   assert.equal(result.exitCode, 1);
   assert.equal(result.sent, false);
-  assert.match(calls.push[0].join(' '), /หน้าเว็บเปลี่ยนโครงสร้าง/);
+  assert.match(calls.text[0].join(' '), /หน้าเว็บเปลี่ยนโครงสร้าง/);
   assert.equal('state/state.json' in published(calls), false);
 });
 
@@ -134,10 +154,10 @@ test('LINE failure: exit 1 and state is NOT advanced (the next run re-sends)', a
 });
 
 test('robots.txt refusal stops before the browser is used', async () => {
-  const { result, calls } = await go({ deps: { assertNewsPathAllowed: async () => { throw new Error('robots.txt now disallows'); } } });
+  const { result, calls } = await go({ deps: { assertNewsPathsAllowed: async () => { throw new Error('robots.txt now disallows'); } } });
   assert.equal(result.exitCode, 1);
   assert.equal(calls.order.includes('listing'), false);
-  assert.match(calls.push[0].join(' '), /robots/);
+  assert.match(calls.text[0].join(' '), /robots/);
 });
 
 test('more singles than maxDetailPages: the extra ones are listed as overflow, not read', async () => {
@@ -155,6 +175,17 @@ test('DR announcements are merged: only the samples are read and one group summa
   assert.equal(calls.itemSummaries, 1);
 });
 
+test('form 59 filings are merged into one group: one extra summary instead of one per row', async () => {
+  const rows = [row(1), ...sec59Rows(6)];
+  const { calls } = await go({ rows });
+  assert.equal(calls.groupSummaries, 1);
+  assert.equal(calls.itemSummaries, 1, 'only the single stock is summarized individually');
+  assert.equal(calls.readTargets.length, 1 + 3, '1 single + 3 samples of the form 59 group');
+  const md = published(calls)['reports/2026-11-04.md'];
+  assert.match(md, /## สรุปแบบ 59 \(6\)/);
+  assert.match(md, /อ่านเนื้อหาจริง 3 จาก 6 ข่าว/);
+});
+
 test('maxSummaryItems caps AI calls; the rest are reported as overflow', async () => {
   const rows = Array.from({ length: 5 }, (_, i) => row(i));
   const { calls } = await go({ rows }, [], { maxSummaryItems: 2 });
@@ -162,9 +193,9 @@ test('maxSummaryItems caps AI calls; the rest are reported as overflow', async (
   assert.match(published(calls)['reports/2026-11-04.md'], /เกินเพดาน 3/);
 });
 
-test('an incomplete listing is flagged at the top of the LINE digest', async () => {
+test('an incomplete listing is flagged in the overview card', async () => {
   const { calls } = await go({ complete: false, totalCount: 464 });
-  assert.match(calls.push[0][0], /อ่านรายการข่าวได้ไม่ครบ/);
+  assert.match(flexText(calls.flex[0]), /อ่านรายการข่าวได้ไม่ครบ/);
 });
 
 test('cost estimate is added to the report', async () => {
@@ -175,7 +206,7 @@ test('cost estimate is added to the report', async () => {
 test('readDetails failing as a whole: digest still goes out, but the run fails and the state is not advanced', async () => {
   const { result, calls } = await go({ deps: { readDetails: async () => { throw new Error('chromium crashed'); } } });
   assert.equal(result.exitCode, 1);
-  assert.equal(calls.push.length, 1);
+  assert.equal(calls.flex.length, 1);
   assert.equal('state/state.json' in published(calls), false);
 });
 
@@ -189,9 +220,9 @@ test('unparsable datetimes in the whole listing are a listing failure, not "no n
   const bad = [row(1, { datetime: '04/11/2569 08:02' }), row(2, { datetime: '04/11/2569 08:03' })];
   const { result, calls } = await go({ rows: bad });
   assert.equal(result.exitCode, 1);
-  assert.match(calls.push[0].join(' '), /วันที่/);
+  assert.match(calls.text[0].join(' '), /วันที่/);
   assert.equal('state/state.json' in published(calls), false);
-  assert.equal(calls.push.flat().some((m) => /ไม่มีข่าวใหม่/.test(m)), false);
+  assert.equal(calls.text.flat().some((m) => /ไม่มีข่าวใหม่/.test(m)), false);
 });
 
 test('an incomplete listing keeps the previous lastSuccessAt so the missed rows are re-read next run', async () => {
@@ -210,4 +241,33 @@ test('pages skipped by the time budget are reported as overflow and not summariz
   assert.equal(result.exitCode, 0);
   assert.equal(calls.itemSummaries, 2);
   assert.match(published(calls)['reports/2026-11-04.md'], /เกินเพดาน 3/);
+});
+
+// ---- state retry
+function countingPublisher(failures) {
+  let stateAttempts = 0;
+  return {
+    get stateAttempts() { return stateAttempts; },
+    publishToDataBranch: async (args) => {
+      if (!Object.keys(args.files).some((f) => f.startsWith('state/'))) return;
+      stateAttempts++;
+      if (stateAttempts <= failures) throw new Error('git push failed: connection reset');
+    },
+  };
+}
+
+test('saving state is retried; a transient git failure does not lose it', async () => {
+  const publisher = countingPublisher(2);
+  const { result } = await go({ deps: { publishToDataBranch: publisher.publishToDataBranch } });
+  assert.equal(publisher.stateAttempts, 3, 'two failures then a success');
+  assert.equal(result.exitCode, 0);
+});
+
+test('state that cannot be saved after every retry fails the run but still sends the digest', async () => {
+  const publisher = countingPublisher(99);
+  const { result, calls } = await go({ deps: { publishToDataBranch: publisher.publishToDataBranch } });
+  assert.equal(publisher.stateAttempts, config.retries);
+  assert.equal(result.exitCode, 1);
+  assert.equal(result.sent, true);
+  assert.equal(calls.flex.length, 1);
 });

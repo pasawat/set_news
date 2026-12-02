@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { splitMessages, pushLine } from '../src/line.js';
+import { splitMessages, pushLine, pushFlex, pushMessages, buildCarousel, buildBubble, bubbleChars, PALETTE, FLEX } from '../src/line.js';
 
 const OPTS = { maxChars: 5000, maxMessages: 5 };
 const TAIL = '… ตัดท้าย ดูรายงานเต็มที่ลิงก์';
@@ -63,7 +63,7 @@ test('no blocks, no messages', () => {
   assert.deepEqual(splitMessages(['', ''], OPTS, TAIL), []);
 });
 
-// ---- pushLine
+// ---- push
 function fakeFetch(statuses) {
   const calls = [];
   const queue = [...statuses];
@@ -118,4 +118,72 @@ test('a network error is retried too', async () => {
   const f = async () => { n++; if (n < 2) throw new Error('ECONNRESET'); return { ok: true, status: 200, text: async () => '' }; };
   await push(f);
   assert.equal(n, 2);
+});
+
+// ---- Flex carousel
+const card = (o = {}) => ({ title: 'หัวข้อ', color: PALETTE.navy, lines: ['บรรทัดหนึ่ง', 'บรรทัดสอง'], ...o });
+const REPORT = 'https://github.com/pasawat/set_news/blob/data/reports/2026-12-02.md';
+
+test('a bubble uses the card colour in the header and the financial surface in the body', () => {
+  const b = buildBubble(card({ color: PALETTE.teal }));
+  assert.equal(b.type, 'bubble');
+  assert.equal(b.header.backgroundColor, PALETTE.teal);
+  assert.equal(b.body.backgroundColor, PALETTE.surface);
+  assert.equal(b.header.contents[0].text, 'หัวข้อ');
+  assert.equal(b.body.contents.length, 2);
+  assert.equal(b.footer, undefined, 'no footer without a button');
+});
+
+test('a card with a button gets a uri action in its footer', () => {
+  const b = buildBubble(card({ button: { label: 'เปิดรายงานฉบับเต็ม', uri: REPORT } }));
+  const action = b.footer.contents[0].action;
+  assert.equal(action.type, 'uri');
+  assert.equal(action.uri, REPORT);
+  assert.match(action.label, /รายงาน/);
+});
+
+test('the carousel has one bubble per card and at most five', () => {
+  const msg = buildCarousel([card(), card({ title: 'สอง' })]);
+  assert.equal(msg.type, 'flex');
+  assert.equal(msg.contents.type, 'carousel');
+  assert.equal(msg.contents.contents.length, 2);
+  assert.throws(() => buildCarousel(Array.from({ length: FLEX.maxBubbles + 1 }, () => card())), /5/);
+  assert.throws(() => buildCarousel([]), /at least one/);
+});
+
+test('every bubble stays within 4,200 characters, even with very long lines', () => {
+  const longLines = Array.from({ length: 40 }, (_, i) => `${i} ${'ก'.repeat(400)}`);
+  const msg = buildCarousel([card({ lines: longLines }), card({ title: 'สรุป', lines: longLines })]);
+  for (const bubble of msg.contents.contents) {
+    assert.ok(bubbleChars(bubble) <= FLEX.maxBubbleChars, `bubble has ${bubbleChars(bubble)} chars`);
+  }
+  assert.ok(msg.contents.contents[0].body.contents.length < longLines.length, 'lines were dropped, not silently overflowing');
+});
+
+test('a single line longer than the whole budget is clipped, not dropped', () => {
+  const msg = buildCarousel([card({ lines: ['ก'.repeat(9000)] })]);
+  const bubble = msg.contents.contents[0];
+  assert.ok(bubbleChars(bubble) <= FLEX.maxBubbleChars);
+  assert.ok(bubble.body.contents.length >= 1);
+});
+
+test('altText is present, meaningful and capped at 400 characters', () => {
+  const msg = buildCarousel([card({ title: 'สรุปข่าว SET' })]);
+  assert.ok(msg.altText.length > 0 && msg.altText.length <= 400);
+  const long = buildCarousel([card({ title: 'ก'.repeat(600) })]);
+  assert.ok(long.altText.length <= 400);
+});
+
+test('pushFlex sends exactly one flex message', async () => {
+  const f = fakeFetch([200]);
+  const message = buildCarousel([card({ button: { label: 'เปิด', uri: REPORT } })]);
+  await pushFlex({ token: 'SECRET-TOKEN', userId: 'U123', message, fetchImpl: f, retryDelayMs: 0 });
+  const body = JSON.parse(f.calls[0].init.body);
+  assert.equal(body.messages.length, 1);
+  assert.equal(body.messages[0].type, 'flex');
+  assert.deepEqual(body.messages[0].contents, message.contents);
+});
+
+test('pushMessages still refuses more than five messages per push', async () => {
+  await assert.rejects(() => pushMessages({ token: 't', userId: 'u', messages: Array.from({ length: 6 }, () => ({ type: 'text', text: 'x' })) }), /5/);
 });

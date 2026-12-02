@@ -1,7 +1,11 @@
 // robots.txt evaluation (RFC 9309 semantics: group by User-agent, longest match wins, Allow wins ties).
+// Both pages this project opens are checked, not just the list page.
 
-const NEWS_PATH = '/th/market/news-and-alert/news';
-const ROBOTS_URL = 'https://www.set.or.th/robots.txt';
+export const NEWS_PATH = '/th/market/news-and-alert/news';
+export const DETAIL_PATH = '/th/market/news-and-alert/newsdetails';
+export const ROBOTS_URL = 'https://www.set.or.th/robots.txt';
+
+const CHECKED_PATHS = [NEWS_PATH, DETAIL_PATH];
 
 function parseGroups(text) {
   const groups = [];
@@ -53,13 +57,23 @@ export function isPathAllowed(robotsText, path, agent = '*') {
   return best ? best.allow : true;
 }
 
-/** Throws unless robots.txt of www.set.or.th permits the news page (spec §9). */
-export async function assertNewsPathAllowed(fetchImpl = fetch) {
+/** Every path this project opens must be allowed; the first disallowed one stops the run. */
+export function assertPathsAllowed(robotsText) {
+  for (const path of CHECKED_PATHS) {
+    if (!isPathAllowed(robotsText, path)) throw new Error(`robots.txt now disallows ${path}; refusing to continue`);
+  }
+}
+
+/**
+ * Throws unless robots.txt of www.set.or.th permits both the news list and the detail page (spec §9).
+ * One fetch covers both checks.
+ */
+export async function assertNewsPathsAllowed(fetchImpl = fetch) {
   const res = await fetchImpl(ROBOTS_URL);
   if (res.status === 404 || res.status === 410) return; // no robots.txt: nothing is disallowed
   if (!res.ok) throw new Error(`Cannot verify robots.txt (HTTP ${res.status}); refusing to continue`);
-  const text = await res.text();
-  if (!isPathAllowed(text, NEWS_PATH)) {
-    throw new Error(`robots.txt now disallows ${NEWS_PATH}; refusing to continue`);
-  }
+  assertPathsAllowed(await res.text());
 }
+
+// Older name kept for callers and tests written before the detail page was checked too.
+export const assertNewsPathAllowed = assertNewsPathsAllowed;
