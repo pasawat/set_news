@@ -2,8 +2,8 @@ name: daily-digest
 
 # Trigger: cron ภายนอก (cron-job.org) ยิง workflow_dispatch จันทร์-ศุกร์ 07:20 น. เวลาไทย
 # ลบ schedule ของ GitHub ออกเมื่อ 2026-12-03 เพราะยิงช้า (07:23 ไม่มาเลยในวันที่ 3 ธ.ค.)
-# DIGEST_ENABLED (Settings > Secrets and variables > Actions > Variables) ยังอยู่
-# และเงื่อนไข if: ด้านล่างคงไว้ตามเดิม — workflow_dispatch จะรันได้แม้ตัวแปรเป็น false
+# DIGEST_ENABLED (Settings > Secrets and variables > Actions > Variables) = สวิตช์ปิดฉุกเฉิน
+# ตั้งแต่ 2026-12-03 14:51 น. if: เหลือตัวแปรอย่างเดียว — ตั้งเป็นค่าอื่นที่ไม่ใช่ 'true' = หยุดทั้ง cron และการกดมือ
 on:
   workflow_dispatch:
 
@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   digest:
-    if: ${{ github.event_name == 'workflow_dispatch' || vars.DIGEST_ENABLED == 'true' }}
+    if: ${{ vars.DIGEST_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
