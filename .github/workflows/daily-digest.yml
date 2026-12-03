@@ -1,13 +1,10 @@
 name: daily-digest
 
-# Weekdays 07:23 Bangkok (00:23 UTC). Twenty-three minutes past the hour avoids the
-# top-of-the-hour queue on GitHub's shared runners; 07:23 is still before the 09:45 open.
-# The schedule only runs when the repository variable DIGEST_ENABLED is 'true'
-# (Settings > Secrets and variables > Actions > Variables), and GitHub only runs
-# schedules from the default branch.
+# Trigger: cron ภายนอก (cron-job.org) ยิง workflow_dispatch จันทร์-ศุกร์ 07:20 น. เวลาไทย
+# ลบ schedule ของ GitHub ออกเมื่อ 2026-12-03 เพราะยิงช้า (07:23 ไม่มาเลยในวันที่ 3 ธ.ค.)
+# DIGEST_ENABLED (Settings > Secrets and variables > Actions > Variables) ยังอยู่
+# และเงื่อนไข if: ด้านล่างคงไว้ตามเดิม — workflow_dispatch จะรันได้แม้ตัวแปรเป็น false
 on:
-  schedule:
-    - cron: '23 0 * * 1-5'
   workflow_dispatch:
 
 permissions:
