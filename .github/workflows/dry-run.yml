@@ -5,6 +5,11 @@ name: dry-run
 # Without a GEMINI_API_KEY secret it runs with AI summaries off (original-text excerpts).
 on:
   workflow_dispatch:
+    inputs:
+      window_from:
+        description: 'ISO start of the window to replay (e.g. 2026-12-03T16:30:00+07:00). Empty = follow the state.'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -12,7 +17,8 @@ permissions:
 jobs:
   dry-run:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    # Same ceiling as daily-digest: a full-window rehearsal reads every detail page too.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -24,3 +30,5 @@ jobs:
         run: node src/main.js --dry-run --capture
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          # Replay a specific window (backfill check). Empty = start where the state says.
+          WINDOW_FROM: ${{ inputs.window_from }}
