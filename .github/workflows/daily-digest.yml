@@ -18,7 +18,9 @@ jobs:
   digest:
     if: ${{ vars.DIGEST_ENABLED == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    # 75 minutes since 2026-12-04: a full window is ~297 listing rows, ~260 detail pages at the
+    # 2.5-3.5 s pacing plus the batched Gemini calls. 40 minutes cut the run short.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -34,3 +36,9 @@ jobs:
           LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
           # Quiet on days with no new news: no message at all.
           SEND_WHEN_EMPTY: 'false'
+          # Read every page of the listing (100 rows/page) and batch the Gemini calls.
+          LISTING_PAGE_SIZE: '100'
+          GEMINI_BATCH: '6'
+          GEMINI_RPM: '10'
+          # A partial listing is sent with a warning instead of being dropped.
+          REQUIRE_COMPLETE_LISTING: 'false'

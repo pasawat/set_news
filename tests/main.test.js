@@ -41,6 +41,11 @@ function makeDeps(over = {}) {
         ? { key: newsKey(item), status: 'ok', text: `สรุป ${item.symbol}`, unverified: [], usage: { inputTokens: 10, outputTokens: 5 } }
         : { key: newsKey(item), status: 'unreadable', text: `อ่านหน้าข่าวไม่สำเร็จ: ${detail.error}`, unverified: [], usage: { inputTokens: 0, outputTokens: 0 } };
     },
+    // Batch path: the orchestrator sends all items in one call, this fake maps them back.
+    summarizeItems: async (entries) => ({
+      results: await Promise.all(entries.map((e) => deps.summarizeItem(e.item, e.detail))),
+      stats: { calls: entries.length ? 1 : 0, batches: entries.length ? 1 : 0, fallbacks: 0 },
+    }),
     summarizeGroup: async (group, details) => {
       calls.groupSummaries++;
       return { key: group.template, status: 'ok', text: `สรุปกลุ่ม\n(อ่านเนื้อหาจริง ${details.length} จาก ${group.items.length} ข่าว)`, unverified: [], usage: { inputTokens: 10, outputTokens: 5 } };
