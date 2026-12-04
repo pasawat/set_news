@@ -3,12 +3,12 @@ import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { loadConfig } from './config.js';
 import { assertNewsPathsAllowed } from './robots.js';
-import { fetchListing, ymd } from './listing.js';
+import { describeListing, fetchListing, ymd } from './listing.js';
 import { readDetails } from './detail.js';
 import { computeWindow, inWindow, newsKey, uniqueItems } from './news.js';
 import { filterNew, markSent, parseState, serializeState } from './state.js';
 import { groupItems } from './group.js';
-import { summarizeGroup, summarizeItem } from './summarize.js';
+import { summarizeGroup, summarizeItem, summarizeItems } from './summarize.js';
 import { composeCards, composeEmpty, composeReport } from './compose.js';
 import { buildCarousel, pushFlex, pushLine } from './line.js';
 import { publishToDataBranch } from './publish.js';
@@ -91,7 +91,13 @@ export async function run({ config, deps, argv = [] }) {
   }
 
   const state = parseState(await deps.loadStateText());
-  const window = computeWindow(now, state.lastSuccessAt ? new Date(state.lastSuccessAt) : null, config.lookbackDays);
+  let window = computeWindow(now, state.lastSuccessAt ? new Date(state.lastSuccessAt) : null, config.lookbackDays);
+  // Explicit replay window (dry-run rehearsals only): still floored by lookbackDays.
+  const forced = config.windowFrom ? Date.parse(config.windowFrom) : NaN;
+  if (Number.isFinite(forced)) {
+    window = { from: new Date(Math.max(forced, now.getTime() - config.lookbackDays * DAY_MS)), to: now };
+    log(`window forced by WINDOW_FROM: ${window.from.toISOString()} → ${window.to.toISOString()}`);
+  }
 
   let listing;
   try {
@@ -105,7 +111,12 @@ export async function run({ config, deps, argv = [] }) {
     return fail('รูปแบบวันที่ของข่าวบนหน้าเว็บเปลี่ยน อ่านวันที่ไม่ได้ จึงหยุดการทำงาน (ต้องแก้ตัวอ่านรายการข่าว)');
   }
   const rows = filterNew(uniqueItems(listing.items).filter((i) => inWindow(i, window)), state);
-  log(`listing: ${listing.items.length} rows read (${listing.totalCount} shown by the page), ${rows.length} new in window`);
+  log(`listing: ${describeListing(listing)} — ${rows.length} new in window`);
+  // A partial read is still sent (owner decision 2026-12-04) with a warning on the card;
+  // REQUIRE_COMPLETE_LISTING=true turns that into a hard stop instead.
+  if (!listing.complete && config.requireCompleteListing) {
+    return fail(`อ่านรายการข่าวได้ไม่ครบ (${listing.items.length} จาก ${listing.totalCount} รายการ, ${describeListing(listing)}) — หยุดตาม REQUIRE_COMPLETE_LISTING`);
+  }
 
   // ---- nothing new
   if (rows.length === 0) {
@@ -181,8 +192,22 @@ export async function run({ config, deps, argv = [] }) {
     }
     jobs.push(item);
   }
-  const itemResults = await mapLimit(jobs, SUMMARY_CONCURRENCY, (item) => safe(newsKey(item), () => deps.summarizeItem(item, detailOf(item))));
-  jobs.forEach((item, i) => { summaries[newsKey(item)] = itemResults[i]; });
+  // One request per few news items (GEMINI_BATCH), paced by GEMINI_RPM: 297 rows cost ~50
+  // requests instead of 297. Anything a batch cannot answer falls back inside summarize.js.
+  let itemResults = [];
+  try {
+    const batch = jobs.map((item) => ({ item, detail: detailOf(item) }));
+    const out = await deps.summarizeItems(batch, config);
+    itemResults = (out && out.results) || [];
+    const st = (out && out.stats) || {};
+    log(`summaries: ${jobs.length} items, ${st.calls ?? '?'} requests (${st.batches ?? 0} batched, ${st.fallbacks ?? 0} fallbacks)`);
+  } catch (e) {
+    log(`batch summaries failed as a whole: ${e.message}`);
+    itemResults = await mapLimit(jobs, SUMMARY_CONCURRENCY, (item) => safe(newsKey(item), () => deps.summarizeItem(item, detailOf(item))));
+  }
+  jobs.forEach((item, i) => {
+    summaries[newsKey(item)] = itemResults[i] || unreadable(newsKey(item), 'ไม่มีผลการสรุป');
+  });
 
   const cost = Object.values(summaries).reduce(
     (a, s) => ({ inputTokens: a.inputTokens + (s.usage?.inputTokens || 0), outputTokens: a.outputTokens + (s.usage?.outputTokens || 0) }),
@@ -193,6 +218,15 @@ export async function run({ config, deps, argv = [] }) {
   const input = {
     window, runAt: now, items: rows, groups, singles, summaries,
     details: Object.fromEntries([...detailMap]), overflowIds: [...overflow], cost,
+    listing: {
+      read: listing.items.length,
+      total: listing.totalCount,
+      pageSize: listing.pageSize ?? null,
+      pages: listing.pagesRead,
+      stop: listing.stop,
+      complete: listing.complete,
+      method: listing.method,
+    },
   };
   const report = composeReport(input);
   const warnings = [];
@@ -233,8 +267,9 @@ export async function run({ config, deps, argv = [] }) {
   if (detailsFailed) return { sent: true, itemCount: rows.length, exitCode };
   try {
     const next = markSent(state, rows.map(newsKey), now);
-    // An incomplete listing may have missed rows: keep the old window start so the next run re-reads them.
-    if (!listing.complete) next.lastSuccessAt = state.lastSuccessAt;
+    // An incomplete listing may have missed rows: restart the next window where this one began,
+    // so the missed rows are read again. sentIds still prevents a second send of anything already out.
+    if (!listing.complete) next.lastSuccessAt = window.from.toISOString();
     await saveState(deps, config, next, `state: ${date}`, log);
   } catch (e) {
     log(`state not saved: ${e.message}`);
@@ -273,6 +308,7 @@ async function main() {
     readDetails,
     summarizeItem: (item, detail) => summarizeItem(client, item, detail, config),
     summarizeGroup: (group, details) => summarizeGroup(client, group, details, config),
+    summarizeItems: (entries, cfg) => summarizeItems(client, entries, cfg),
     pushText: (messages) => pushLine({ token: config.lineToken, userId: config.lineUserId, messages }),
     pushFlex: (message) => pushFlex({ token: config.lineToken, userId: config.lineUserId, message }),
     publishToDataBranch: (args) => publishToDataBranch({ repoDir: process.cwd(), ...args }),
