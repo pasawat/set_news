@@ -1,10 +1,12 @@
 // Builds the full report (Markdown + HTML) and the LINE Flex carousel digest (spec §8).
 import { CATEGORY_ORDER, DR_CATEGORY, RISK_CATEGORY, SEC59_CATEGORY, categorize } from './group.js';
-import { FLEX, PALETTE } from './line.js';
+import { FLEX, PALETTE, buildBubble, bubbleChars } from './line.js';
 import { newsKey } from './news.js';
 
 const BKK_MS = 7 * 3600 * 1000;
-const LINE_MAX_PER_CATEGORY = 15;
+// Cards are filled by measured size, not by a fixed number of lines: LINE allows 4,200
+// characters per bubble and a one-line-per-news digest should use the room it really has.
+const CARD_BUDGET = FLEX.maxBubbleChars - 150;
 const NOTE_ATTACHMENT = 'เนื้อหาอยู่ในไฟล์แนบ — ไม่ได้อ่าน';
 // Report-only tones (the LINE palette above stays the single source for card colours).
 const AMBER = '#8A5A00';
@@ -92,6 +94,10 @@ function buildView(input) {
 const statusLine = (c) =>
   `ข่าวทั้งหมด ${c.total} | สรุปได้ ${c.ok} | อยู่ในไฟล์แนบ ${c.attachment} | อ่านไม่ได้ ${c.unreadable} | เกินเพดาน ${c.overflow} | ตัวเลขยังไม่ยืนยัน ${c.unverified}`;
 const windowLine = (w) => `${fmtDateTime(w.from)} ถึง ${fmtDateTime(w.to)} (เวลาไทย)`;
+const listingLine = (l) =>
+  l
+    ? `อ่านรายการข่าว: ${l.read}/${l.total} แถว · หน้าละ ${l.pageSize ?? 'ค่าเริ่มต้น'} · ${l.pages} หน้า · วิธี ${l.method} · หยุดเพราะ ${l.stop}`
+    : '';
 const costLine = (cost) =>
   cost ? `ค่าใช้จ่ายโดยประมาณ: input ${cost.inputTokens.toLocaleString('en-US')} tokens / output ${cost.outputTokens.toLocaleString('en-US')} tokens` : '';
 
@@ -122,7 +128,10 @@ function markdownNav(rows) {
 }
 
 function toMarkdown(input, view) {
-  const out = [`# สรุปข่าว SET (หุ้น/ETF/DR)`, `ช่วงเวลา ${windowLine(input.window)}`, '', `> ${statusLine(view.counts)}`, ''];
+  const out = [`# สรุปข่าว SET (หุ้น/ETF/DR)`, `ช่วงเวลา ${windowLine(input.window)}`, '', `> ${statusLine(view.counts)}`];
+  const listing = listingLine(input.listing);
+  if (listing) out.push(`> ${listing}`);
+  out.push('');
   for (const s of view.sections) {
     out.push(`## ${s.category} (${rowCount(s)})`, '');
     if (s.nav.length) out.push(markdownNav(s.nav), '');
@@ -196,6 +205,7 @@ td,th{border:1px solid ${PALETTE.border};padding:4px 8px;text-align:left} .cost{
 <h1>สรุปข่าว SET (หุ้น/ETF/DR)</h1>
 <p>ช่วงเวลา ${esc(windowLine(input.window))}</p>
 <p>${status}</p>
+${input.listing ? `<p class="cost">${esc(listingLine(input.listing))}</p>` : ''}
 ${sections}
 ${cost ? `<p class="cost">${esc(cost)}</p>` : ''}
 </body></html>
@@ -223,15 +233,25 @@ function lineGroup({ group, summary, state }) {
   return `• ${group.template} — ${group.items.length} ข่าว: ${body} (เช่น ${names}${more})`;
 }
 
-/** Bullets for one category, cut so the card stays under the per-bubble limit. */
+/** Every bullet of one category, one line each. The card down the line decides how many fit. */
 function sectionBullets(section) {
   const bullets = [];
   if (section.nav.length) bullets.push(`• NAV ETF ${section.nav.length} กองทุน — ดูตารางในรายงานเต็ม`);
   for (const g of section.groups) bullets.push(lineGroup(g));
   for (const r of section.rows) bullets.push(lineBullet(r));
-  const shown = bullets.slice(0, LINE_MAX_PER_CATEGORY);
-  if (bullets.length > shown.length) shown.push(`… และอีก ${bullets.length - shown.length} รายการ (ดูรายงานเต็ม)`);
-  return shown;
+  return bullets;
+}
+
+/** Add as many one-line bullets as the bubble really holds; say how many were left out. */
+function packLines(card, bullets) {
+  const kept = [];
+  for (const bullet of bullets) {
+    const trial = { ...card, lines: [...card.lines, ...kept, bullet] };
+    if (bubbleChars(buildBubble(trial)) > CARD_BUDGET) break;
+    kept.push(bullet);
+  }
+  const left = bullets.length - kept.length;
+  return left > 0 ? [...kept, `… และอีก ${left} รายการ (ดูรายงานเต็ม)`] : kept;
 }
 
 // One card per colour family: the palette itself is the grouping (spec §8).
@@ -241,7 +261,7 @@ const FAMILIES = [
   { name: 'สิทธิประโยชน์ & เงินปันผล', color: PALETTE.green, categories: ['ปันผล', 'เพิ่มทุน/M&A'] },
   { name: 'ความเสี่ยง & สรุปแบบ 59', color: PALETTE.red, categories: [SEC59_CATEGORY, RISK_CATEGORY] },
 ];
-const FAMILY_BULLETS = 12;
+
 
 /**
  * LINE digest as a 5-card flex carousel in the modern financial palette:
@@ -270,20 +290,25 @@ export function composeCards(input, reportUrl, { warnings = [] } = {}) {
       if (sections.length > 1) bullets.push(`[${section.category} ${rowCount(section)}]`);
       bullets.push(...sectionBullets(section));
     }
-    const shown = bullets.slice(0, FAMILY_BULLETS);
-    if (bullets.length > shown.length) shown.push(`… และอีก ${bullets.length - shown.length} บรรทัด (ดูรายงานเต็ม)`);
     familyCards.push({
       title: `${family.name} (${total})`,
       subtitle: sections.map((s) => `${s.category} ${rowCount(s)}`).join(' · '),
       color: family.color,
-      lines: shown,
+      lines: bullets,
     });
   }
 
   // The overview counts ride on the navy card when it exists, otherwise on their own card.
   const navyIndex = familyCards.findIndex((card) => card.color === PALETTE.navy);
-  if (navyIndex >= 0) familyCards[navyIndex].lines = [...overview, '', ...familyCards[navyIndex].lines];
-  else familyCards.unshift({ title: 'สรุปข่าว SET (หุ้น/ETF/DR)', color: PALETTE.navy, lines: overview });
+  if (navyIndex >= 0) {
+    const card = familyCards[navyIndex];
+    card.lines = [...overview, '', ...packLines({ ...card, lines: [...overview, ''] }, card.lines)];
+  } else {
+    familyCards.unshift({ title: 'สรุปข่าว SET (หุ้น/ETF/DR)', color: PALETTE.navy, lines: overview });
+  }
+  for (const card of familyCards) {
+    if (card.color !== PALETTE.navy) card.lines = packLines(card, card.lines);
+  }
 
   const cards = familyCards.slice(0, FLEX.maxBubbles - 1);
   if (familyCards.length > cards.length) {
