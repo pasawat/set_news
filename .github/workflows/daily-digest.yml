@@ -18,9 +18,11 @@ jobs:
   digest:
     if: ${{ vars.DIGEST_ENABLED == 'true' }}
     runs-on: ubuntu-latest
-    # 75 minutes since 2026-12-04: a full window is ~297 listing rows, ~260 detail pages at the
-    # 2.5-3.5 s pacing plus the batched Gemini calls. 40 minutes cut the run short.
-    timeout-minutes: 75
+    # 120 minutes since 2026-12-04 (was 75): a weekday window is ~297 listing rows at the
+    # 2.5-3.5 s pacing plus the batched Gemini calls (~17 min for 302 rows / 243 news),
+    # but a Monday window spans ~72 h and is expected to hold ~350-450 rows / ~400-600 news,
+    # i.e. ~40-50 min plus morning SET load and Gemini 429 backoff. 75 left too little margin.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
