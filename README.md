@@ -1,19 +1,22 @@
 # SET News Daily Digest
 
-สรุปข่าวตลาดหลักทรัพย์ไทย (หุ้น / ETF / DR) จากหน้า **SET News and Alert** แล้วส่งเป็น **LINE Flex Carousel** ทุกเช้าวันทำการ 07:23 น. พร้อมปุ่มไปรายงานฉบับเต็มที่ branch `data`
+สรุปข่าวตลาดหลักทรัพย์ไทย (หุ้น / ETF / DR) จากหน้า **SET News and Alert** แล้วส่งเป็น **LINE Flex Carousel** ทุกเช้าวันจันทร์–ศุกร์ (เริ่มรัน 07:20 น. ข้อความมักถึงราว 07:25–07:45 น. ตามจำนวนข่าว) พร้อมปุ่มไปรายงานฉบับเต็มที่ branch `data`
 
 - AI: **Gemini `gemini-3.5-flash-lite`** (free tier) ผ่าน REST API — ไม่ต้องใช้ Claude API และไม่มี SDK ให้ติดตั้ง
 - ธีมสี: **Modern Financial Theme** — navy `#1B365D`, teal `#006D77`, green `#2E7D32`, red `#C62828`
-- ทดสอบ: `npm test` (188 เทสต์, Node 22)
+- ตั้งเวลาด้วย **cron-job.org** ยิง `workflow_dispatch` (ไม่ใช้ `schedule:` ของ GitHub เพราะยิงช้าหรือไม่ยิง)
+- ทดสอบ: `npm test` (Node 22)
 
 ## ทำอะไร
 
-1. อ่านรายการข่าวหน้า SET News and Alert ด้วย Playwright ในนามผู้เข้าชมปกติ (ไม่ปลอม header, ไม่เรียก API ตรง)
+1. อ่านรายการข่าว**ทุกหน้า**ของ SET News and Alert (หน้าละ 100 แถว) ตั้งแต่รอบสำเร็จล่าสุด ด้วย Playwright ในนามผู้เข้าชมปกติ (ไม่ปลอม header, ไม่เรียก API ตรง)
 2. รวมกลุ่มประกาศซ้ำ: DR ตามแม่แบบหัวข้อ และ **สรุปแบบ 59** (รายงานการเปลี่ยนแปลงการถือหลักทรัพย์ของผู้บริหาร) เป็นกลุ่มเดียว
 3. เปิดหน้ารายละเอียดข่าวเพื่อดึงเนื้อหา (ไม่แตะไฟล์แนบ — robots.txt ห้ามไว้)
-4. สรุปด้วย Gemini โดยบังคับกติกา: ภาษาไทย กระชับ ข้อเท็จจริงจากต้นฉบับเท่านั้น ตัวเลขต้องตรง และกัน prompt injection
+4. สรุปด้วย Gemini ครั้งละหลายข่าว (6 ข่าว/คำขอ, ไม่เกิน 10 คำขอ/นาที) โดยบังคับกติกา: ภาษาไทย กระชับ ข้อเท็จจริงจากต้นฉบับเท่านั้น ตัวเลขต้องตรง และกัน prompt injection
 5. ตรวจตัวเลขทุกตัวในบทสรุปเทียบกับต้นฉบับ ตัวที่ไม่พบ → ติดธง "ตัวเลขยังไม่ยืนยัน"
 6. เขียนรายงานเต็ม (Markdown + HTML) ลง branch `data` แล้วส่ง LINE เป็น Flex Carousel ≤5 การ์ด การ์ดละ ≤4,200 ตัวอักษร พร้อมปุ่มรายงานเต็ม
+
+ข่าวที่เนื้อหาอยู่ในไฟล์แนบเท่านั้น จะแสดงแค่หัวข้อกับลิงก์ — ถ้าอ่านรายการข่าวได้ไม่ครบ ระบบยังส่งพร้อมคำเตือนบนการ์ด และรอบถัดไปอ่านช่วงเดิมซ้ำโดยไม่ส่งข่าวเดิมซ้ำ
 
 ## สีของการ์ด LINE
 
@@ -35,7 +38,8 @@ npm test
 node src/main.js --dry-run --no-ai   # ลองทั้งท่อโดยไม่ใช้ AI และไม่ส่ง LINE
 ```
 
-ตั้งค่า Secrets (`GEMINI_API_KEY`, `LINE_CHANNEL_ACCESS_TOKEN`, `LINE_USER_ID`) และเปิด `DIGEST_ENABLED=true` ตาม **`docs/setup.md`**
+ตั้งค่า Secrets (`GEMINI_API_KEY`, `LINE_CHANNEL_ACCESS_TOKEN`, `LINE_USER_ID`) และตั้ง repo variable `DIGEST_ENABLED=true` ตาม **`docs/setup.md`**
+`DIGEST_ENABLED` เป็นสวิตช์หลัก: ค่าอื่นที่ไม่ใช่ `true` จะหยุด `daily-digest` ทั้งจาก cron และการกดรันเอง
 บริบทการพัฒนาและข้อค้นพบจากเว็บจริงอยู่ใน **`NOTES.md`**
 
 ## โครงสร้าง
@@ -59,6 +63,10 @@ src/
   state.js       คีย์ข่าวที่ส่งแล้ว + เวลาสำเร็จล่าสุด
   retry.js       exponential backoff + retry-after
   no-ai.js       โหมดไม่มี AI (ตัดตอนต้นฉบับ)
-.github/workflows/  daily-digest.yml (cron 23 0 * * 1-5), dry-run.yml
+.github/workflows/  daily-digest.yml (cron-job.org จ.–ศ. 07:20 น.), dry-run.yml (กดเอง ไม่ส่ง LINE)
 tests/              node:test + fixture HTML จริง
 ```
+
+## ความเป็นส่วนตัว
+
+repo นี้และรายงานใน branch `data` เป็น **สาธารณะ** — ห้ามใส่รายชื่อหุ้นที่ถือ ต้นทุน หรือจำนวนลงในไฟล์ใดๆ รวมถึงรายงานและ log ของ Actions (แผนการเน้นข่าวของหุ้นที่ถืออยู่ใน `NOTES.md` §7)
